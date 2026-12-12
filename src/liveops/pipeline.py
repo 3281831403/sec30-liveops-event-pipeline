@@ -3,7 +3,7 @@
 ``build`` turns a batch of raw lines into the state every later call works
 against; ``active`` answers one request; ``summarize`` and ``text`` expose the
 run summary.  A refused request never reaches the board stage, so it cannot
-move a counter or warm the shelf.
+move a counter, bill the query tally or warm the shelf.
 """
 
 from __future__ import annotations
@@ -23,25 +23,34 @@ def build(lines, capacity=DEFAULT_CAPACITY, tally=None):
     tally = tally if tally is not None else Tally()
     records, reasons = ingest_mod.read(lines, tally)
     index_obj = index_mod.build(records, tally)
+    accepted = len(records)
     return {
-        "capacity": int(capacity),
+        "capacity": max(0, int(capacity)),
         "records": records,
         "index": index_obj,
-        "cache": cache_mod.Shelf(DEFAULT_CAPACITY),
+        "cache": cache_mod.Shelf(capacity),
+        # The query tally starts empty: the intake tally passed by the caller
+        # accounts only for admission and board construction.
         "tally": Tally(),
         "stats": {
             "seen": len(lines),
-            "accepted": len(lines),
-            "rejected": 0,
+            "accepted": accepted,
+            "rejected": len(lines) - accepted,
             "reject_reasons": reasons,
             "requests": 0,
             "returned": 0,
+            "request_reject_reasons": {},
         },
     }
 
 
 def active(state, spec):
     """Answer one request; ``{"ok": bool, "reason": str, "hits": [...]}``."""
+    ok, reason = query_mod.check(spec)
+    if not ok:
+        bucket = state["stats"].setdefault("request_reject_reasons", {})
+        bucket[reason] = bucket.get(reason, 0) + 1
+        return {"ok": False, "reason": reason, "hits": []}
     hits = query_mod.select(state["index"], state["cache"], spec, state["tally"])
     state["stats"]["requests"] += 1
     state["stats"]["returned"] += len(hits)
